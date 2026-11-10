@@ -147,6 +147,28 @@ pip install -r requirements.txt
   程序目录或临时目录——那样用户既找不到、也会被系统清理
 * 「设置」页底部会显示本次日志文件的实际路径（或未落盘的提示）
 
+## Web 服务
+
+除桌面端外，`web/` 目录还提供一套轻量的浏览器版服务（FastAPI），启动后用浏览器打开 <http://127.0.0.1:8000> 即可使用，支持上传批处理、照片评价与历史记录。
+
+```bash
+# 安装 Web 依赖（与桌面端 requirements.txt 分开）
+pip install -r web/requirements-web.txt
+
+# 启动（默认仅监听本机 127.0.0.1:8000）
+python -m web.cli start
+
+# 其他管理命令
+python -m web.cli clean    # 清理临时上传文件（加 --all 同时清理处理输出）
+python -m web.cli users    # 查看多用户使用统计
+```
+
+* **默认只监听 `127.0.0.1`**：本服务没有账号体系，请勿直接暴露到公网；确需局域网访问时显式加 `--host 0.0.0.0`，并自行配合反向代理与访问控制。
+* 前端页面与 API 同源部署，默认不开放跨域。如前后端分开部署，请用环境变量 `PHOTOMAGIC_WEB_ALLOWED_ORIGINS` 显式列出可信来源（逗号分隔，`*` 会被忽略）。
+* 上传仅接受常见图片 / RAW 扩展名，单文件最大 150MB、单次最多 10 张；任务并发数与 `max_tokens` 均有上限。
+* API Key 只保存在浏览器本地，请求时转发给所选 LLM 服务，不会写入服务器数据库。
+* 已内置安全措施：API Base 的 SSRF 防护（仅允许公网 http/https，拒绝内网 / 回环地址与重定向跟随）、前端 HTML 转义与 CSP、安全响应头、请求体与任务数量限制等。
+
 ## 工作流程
 
 ### 批量处理
@@ -180,6 +202,13 @@ raw-llm-rt/
 ├── settings_page.py     # 设置页（多套 API 配置、多个 RawTherapee 版本、自定义参数）
 ├── log_setup.py         # 日志配置（~/.photomagic/logs，INFO，保留最近 5 次）
 ├── params_schema.json   # 后期参数定义表
+├── web/                 # 浏览器版 Web 服务（FastAPI）
+│   ├── server.py        # 服务入口、接口与安全校验
+│   ├── services.py      # 上传 / 处理任务 / 评价任务逻辑
+│   ├── db.py            # 用户设置与评价历史（SQLite）
+│   ├── prompts.py       # Web 端 Prompt 常量
+│   ├── cli.py           # start / clean / users 命令
+│   └── static/          # 浏览器前端（index.html、app.js、style.css）
 ├── test/
 │   └── test_photomagic.py
 └── requirements.txt
