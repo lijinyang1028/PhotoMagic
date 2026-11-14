@@ -313,11 +313,19 @@ function renderGrid() {
     const thumbHtml = thumb
       ? `<img src="${thumb}" class="photo-thumb" alt="">`
       : `<div class="photo-thumb"></div>`;
-    
+
+    // 已生成的照片提供分享入口（分享模块见 /static/share/）
+    const shareBtnHtml = f.status === 'done'
+      ? `<button class="photo-share-btn" type="button" data-action="share" title="分享已生成的照片" aria-label="分享已生成的照片">
+          <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
+        </button>`
+      : '';
+
     return `
       <div class="photo-item ${f.checked?'selected':''}" data-id="${id}">
         <div class="select-indicator"></div>
         ${thumbHtml}
+        ${shareBtnHtml}
         <div class="photo-info">
           <div class="photo-name" title="${name}">${name}</div>
           <div class="photo-meta">
@@ -335,6 +343,13 @@ function renderGrid() {
       const id = card.dataset.id;
       const file = state.files.find(x => x.id === id);
       if(!file) return;
+
+      // 点击分享按钮：打开分享面板，不触发选中/预览
+      if (e.target.closest('.photo-share-btn')) {
+        e.stopPropagation();
+        openShareForFile(file);
+        return;
+      }
 
       // 如果是点击左上角选择框，或者按住了 Ctrl/Shift，则切换选中状态
       if (e.target.closest('.select-indicator') || e.ctrlKey || e.metaKey) {
@@ -389,7 +404,11 @@ document.getElementById('btn-start').addEventListener('click', async () => {
     // 初始化状态
     targets.forEach(id => {
       const f = state.files.find(x=>x.id===id);
-      if(f) f.status = 'pending';
+      if(f) {
+        f.status = 'pending';
+        // 记录每张图对应的处理任务，分享时才能取到正确的输出文件
+        f.taskId = res.task_id;
+      }
     });
     renderGrid();
 
@@ -439,37 +458,64 @@ function openPreview(file) {
   const modal = document.getElementById('preview-modal');
   document.getElementById('modal-title').textContent = file.name;
   document.getElementById('modal-img').src = safeImageDataUrl(file.thumb);
-  
-  const btnDownload = document.getElementById('btn-download');
-  const overlay = document.getElementById('modal-processing');
-  
-  if (file.status === 'done' && state.taskId) {
-    btnDownload.disabled = false;
-    overlay.style.display = 'none';
-    // 此处可以做前后对比，但需要后端提供处理后的原图读取接口，这里暂且只展示缩略图+下载
-  } else {
-    btnDownload.disabled = true;
-    overlay.style.display = file.status === 'running' ? 'flex' : 'none';
-  }
+
+  const ready = file.status === 'done' && !!(file.taskId || state.taskId);
+  document.getElementById('btn-download').disabled = !ready;
+  document.getElementById('btn-share').disabled = !ready || !window.PhotoMagicShare;
+  document.getElementById('modal-processing').style.display = file.status === 'running' ? 'flex' : 'none';
 
   modal.classList.add('active');
 }
 
 document.getElementById('btn-close-modal').addEventListener('click', () => document.getElementById('preview-modal').classList.remove('active'));
 document.getElementById('btn-download').addEventListener('click', () => {
-  if(state.taskId && state.currentPreviewFile) {
-    const tid = encodeURIComponent(state.taskId);
+  const taskId = state.currentPreviewFile && (state.currentPreviewFile.taskId || state.taskId);
+  if(taskId && state.currentPreviewFile) {
+    const tid = encodeURIComponent(taskId);
     const fid = encodeURIComponent(state.currentPreviewFile.id);
     window.open(`/api/tasks/${tid}/output/${fid}`, '_blank', 'noopener');
   }
 });
 
-// 监听任务完成时，如果 modal 开着，更新 modal 的下载按钮状态
+// 分享当前预览的已生成照片
+document.getElementById('btn-share').addEventListener('click', () => {
+  if (state.currentPreviewFile) openShareForFile(state.currentPreviewFile);
+});
+
+// ================= 分享已生成的照片 =================
+// 分享模块位于 /static/share/，负责把处理结果抛出为图片文件并交给各平台插件。
+function buildOutputUrl(taskId, fileId) {
+  return `/api/tasks/${encodeURIComponent(taskId)}/output/${encodeURIComponent(fileId)}`;
+}
+
+function openShareForFile(file) {
+  if (!window.PhotoMagicShare) return toast("分享模块未加载，请刷新页面重试", "error");
+  const taskId = file && (file.taskId || state.taskId);
+  if (!taskId) return toast("找不到处理任务，无法分享该照片", "error");
+  if (!file || file.status !== 'done') return toast("照片尚未处理完成，暂时无法分享", "info");
+
+  const baseName = String(file.name || 'photomagic').replace(/\.[^.]+$/, '') || 'photomagic';
+  window.PhotoMagicShare.open(buildOutputUrl(taskId, file.id), {
+    title: `PhotoMagic｜${baseName}`,
+    text: `用 PhotoMagic 智能后期处理的一张照片：${file.name}`,
+    fileName: `${baseName}.jpg`,
+    meta: {
+      taskId: taskId,
+      fileId: file.id,
+      sourceName: file.name,
+    },
+  });
+}
+
+// 监听任务完成时，如果 modal 开着，更新 modal 的下载/分享按钮状态
 const originalPoll = pollTask;
 pollTask = async function() {
   await originalPoll();
-  if (state.currentPreviewFile && state.currentPreviewFile.status === 'done') {
-    document.getElementById('btn-download').disabled = false;
+  const file = state.currentPreviewFile;
+  const ready = !!(file && file.status === 'done' && (file.taskId || state.taskId));
+  document.getElementById('btn-download').disabled = !ready;
+  document.getElementById('btn-share').disabled = !ready || !window.PhotoMagicShare;
+  if (ready) {
     document.getElementById('modal-processing').style.display = 'none';
   }
 };

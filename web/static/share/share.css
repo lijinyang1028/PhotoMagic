@@ -1,0 +1,217 @@
+/* ============================================================
+   PhotoMagic 分享功能样式（/static/share/share.css）
+   依赖 style.css 里的 CSS 变量与 .btn / .input / .spinner 基础样式。
+   ============================================================ */
+
+/* ---------- 已生成照片卡片上的分享按钮 ---------- */
+.photo-share-btn {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: background 0.2s, transform 0.2s;
+}
+.photo-share-btn:hover { background: var(--primary); transform: scale(1.06); }
+.photo-share-btn:active { transform: scale(0.95); }
+
+/* ---------- 遮罩 ---------- */
+body.pm-share-lock { overflow: hidden; }
+
+.pm-share-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.66);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.24s ease;
+}
+.pm-share-overlay.pm-share-open { opacity: 1; pointer-events: auto; }
+.pm-share-overlay.pm-share-busy { cursor: progress; }
+
+/* ---------- 面板 ---------- */
+.pm-share-sheet {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: min(88vh, 780px);
+  background: #121216;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  border-radius: 20px 20px 0 0;
+  box-shadow: 0 -20px 60px rgba(0, 0, 0, 0.6);
+  transform: translateY(24px);
+  transition: transform 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.pm-share-overlay.pm-share-open .pm-share-sheet { transform: translateY(0); }
+
+@media (min-width: 720px) {
+  .pm-share-overlay { align-items: center; padding: 24px; }
+  .pm-share-sheet { border-radius: 20px; }
+}
+
+.pm-share-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+.pm-share-title { flex: 1; margin: 0; font-size: 16px; font-weight: 600; }
+.pm-share-back { font-size: 24px; line-height: 1; padding: 2px 10px; }
+.pm-share-close { font-size: 16px; }
+
+.pm-share-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ---------- 图片信息 ---------- */
+.pm-share-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  border-radius: 12px;
+}
+.pm-share-preview-img {
+  flex: 0 0 auto;
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border-radius: 8px;
+  background: #000;
+}
+.pm-share-preview-info { min-width: 0; }
+.pm-share-preview-name {
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pm-share-preview-meta { margin-top: 2px; }
+
+/* ---------- 平台 / 动作列表 ---------- */
+.pm-share-list { display: flex; flex-direction: column; gap: 8px; }
+
+.pm-share-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  text-align: left;
+  color: var(--text-main, #f8fafc);
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  border-radius: 12px;
+  transition: background 0.2s, border-color 0.2s;
+}
+.pm-share-item:hover { background: rgba(255, 255, 255, 0.07); border-color: rgba(255, 255, 255, 0.18); }
+.pm-share-item:active { background: rgba(255, 255, 255, 0.1); }
+
+.pm-share-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  color: var(--primary, #3b82f6);
+  background: rgba(59, 130, 246, 0.16);
+}
+.pm-share-item-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.pm-share-item-name { font-size: 15px; font-weight: 500; }
+.pm-share-item-desc { font-size: 12px; line-height: 1.4; color: var(--text-muted, #94a3b8); }
+.pm-share-chevron { flex: 0 0 auto; font-size: 20px; color: var(--text-muted, #94a3b8); }
+
+.pm-share-divider {
+  margin-top: 2px;
+  font-size: 12px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--text-muted, #94a3b8);
+}
+.pm-share-empty { padding: 8px 0; font-size: 13px; text-align: center; color: var(--text-muted, #94a3b8); }
+
+/* ---------- 插件自定义面板 ---------- */
+.pm-share-plugin { display: flex; flex-direction: column; gap: 14px; }
+.pm-share-fields { display: flex; flex-direction: column; gap: 12px; }
+.pm-share-field { display: flex; flex-direction: column; gap: 6px; }
+.pm-share-field-label { font-size: 13px; color: #ccc; }
+.pm-share-actions { display: flex; flex-direction: column; gap: 8px; }
+.pm-share-hint { font-size: 12px; line-height: 1.6; color: var(--text-muted, #94a3b8); }
+
+/* 次级按钮（分享面板内使用，避免改动全局 style.css） */
+.btn-secondary {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.btn-secondary:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); }
+
+/* ---------- 状态提示 ---------- */
+.pm-share-status {
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  border-radius: 8px;
+  color: #bfdbfe;
+  background: rgba(59, 130, 246, 0.12);
+  word-break: break-word;
+}
+.pm-share-status-success { color: #a7f3d0; background: rgba(16, 185, 129, 0.16); }
+.pm-share-status-error { color: #fecaca; background: rgba(239, 68, 68, 0.16); }
+.pm-share-status-warn { color: #fde68a; background: rgba(245, 158, 11, 0.16); }
+
+.pm-share-foot {
+  padding-top: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--text-muted, #94a3b8);
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+
+.pm-share-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 0;
+  font-size: 13px;
+  color: var(--text-muted, #94a3b8);
+}
+
+/* ---------- 小屏优化 ---------- */
+@media (max-width: 480px) {
+  .pm-share-inner { padding: 12px; gap: 12px; }
+  .pm-share-sheet { max-height: 92vh; }
+  .pm-share-preview-img { width: 52px; height: 52px; }
+  .pm-share-item { padding: 11px 12px; }
+  .pm-share-item-icon { width: 34px; height: 34px; }
+}

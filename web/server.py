@@ -42,7 +42,7 @@ _SECURITY_HEADERS = {
         "script-src 'self'; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com; "
-        "img-src 'self' data:; connect-src 'self'"
+        "img-src 'self' data: blob:; connect-src 'self'"
     ),
 }
 
@@ -384,14 +384,17 @@ async def stop_task(tid: str):
     return {"ok": True}
 
 @app.get("/api/tasks/{tid}/output/{fid}")
-async def get_output(tid: str, fid: str):
+async def get_output(tid: str, fid: str, inline: bool = False):
     task = services.get_task(tid)
     if not task: raise HTTPException(404, "Task not found")
     path = task.processed.get(fid)
     # 双重校验：输出文件必须真实存在且位于受控的输出目录内
     if not path or not os.path.isfile(path) or not services.is_within_output_dir(path):
         raise HTTPException(404, "File not found")
-    return FileResponse(path, filename=os.path.basename(path))
+    # ?inline=1 时允许浏览器直接内联展示（分享面板预览 / Web Share 取图），
+    # 默认保持附件下载，兼容原有“下载处理结果”行为。
+    headers = {"Content-Disposition": "inline"} if inline else None
+    return FileResponse(path, filename=os.path.basename(path), headers=headers)
 
 # ================= 评价接口 =================
 class ReviewStart(BaseModel):

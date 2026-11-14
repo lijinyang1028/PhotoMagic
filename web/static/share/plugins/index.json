@@ -1,0 +1,15 @@
+{
+  "_comment": "PhotoMagic 分享插件清单：新增平台插件时，把脚本放进本目录并在此登记；enabled=false 可临时停用。",
+  "plugins": [
+    {
+      "id": "tieba",
+      "script": "tieba.js",
+      "enabled": true
+    },
+    {
+      "id": "generic",
+      "script": "generic.js",
+      "enabled": true
+    }
+  ]
+}

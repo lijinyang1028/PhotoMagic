@@ -8,6 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/share/share.css">
 </head>
 <body>
 
@@ -256,6 +257,7 @@
     <div class="modal-header">
       <h3 id="modal-title">照片预览</h3>
       <div class="modal-actions">
+        <button class="btn btn-ghost" id="btn-share" disabled>分享</button>
         <button class="btn btn-primary" id="btn-download" disabled>下载处理结果</button>
         <button class="icon-btn" id="btn-close-modal">✕</button>
       </div>
@@ -270,6 +272,9 @@
   </div>
 </div>
 
+<script src="/static/share/share.js"></script>
+<script src="/static/share/plugins/tieba.js"></script>
+<script src="/static/share/plugins/generic.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
