@@ -3,6 +3,8 @@ import re
 import sys
 import ipaddress
 import socket
+import base64
+import hmac
 from urllib.parse import urlparse
 from pathlib import Path
 from fastapi import FastAPI, File, UploadFile, HTTPException, Header, Request
@@ -28,6 +30,7 @@ log_setup.setup_logging()
 db.init_db()
 
 app = FastAPI(title="PhotoMagic Web")
+_WEB_AUTH_TOKEN = os.environ.get("PHOTOMAGIC_WEB_AUTH_TOKEN", "")
 
 # ================= 安全响应头 =================
 # CSP 不包含 unsafe-eval / 内联脚本；前端只加载 /static 下的脚本。
@@ -49,6 +52,54 @@ _SECURITY_HEADERS = {
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
+    client_host = request.client.host if request.client else ""
+    try:
+        client_is_loopback = ipaddress.ip_address(client_host).is_loopback
+    except ValueError:
+        client_is_loopback = False
+
+    if _WEB_AUTH_TOKEN or not client_is_loopback:
+        if len(_WEB_AUTH_TOKEN) < 32:
+            return JSONResponse(
+                {"detail": "远程访问需要至少 32 个字符的 PHOTOMAGIC_WEB_AUTH_TOKEN"},
+                status_code=503,
+            )
+        if request.url.scheme != "https":
+            return JSONResponse(
+                {"detail": "配置了远程访问凭据时必须通过 HTTPS"},
+                status_code=426,
+            )
+        authorization = request.headers.get("authorization", "")
+        try:
+            scheme, encoded = authorization.split(" ", 1)
+            credentials = base64.b64decode(encoded, validate=True).decode("utf-8")
+            username, password = credentials.split(":", 1)
+            authorized = (
+                scheme.lower() == "basic"
+                and hmac.compare_digest(username.encode("utf-8"), b"photomagic")
+                and hmac.compare_digest(
+                    password.encode("utf-8"), _WEB_AUTH_TOKEN.encode("utf-8")
+                )
+            )
+        except (ValueError, UnicodeDecodeError):
+            authorized = False
+        if not authorized:
+            return JSONResponse(
+                {"detail": "需要有效的远程访问凭据"},
+                status_code=401,
+                headers={"WWW-Authenticate": 'Basic realm="PhotoMagic Web"'},
+            )
+        if _WEB_AUTH_TOKEN and request.method not in {"GET", "HEAD", "OPTIONS"}:
+            origin = request.headers.get("origin")
+            trusted_origins = {
+                str(request.base_url).rstrip("/"),
+                *_ALLOWED_CORS_ORIGINS,
+            }
+            if origin and origin.rstrip("/") not in trusted_origins:
+                return JSONResponse({"detail": "跨站请求已拒绝"}, status_code=403)
+
+    request.state.user_id = "remote" if _WEB_AUTH_TOKEN else None
+
     # 限制 JSON 请求体大小，避免一次性构造超大 JSON 占用内存（上传接口单独处理）
     if request.url.path != "/api/uploads":
         content_length = request.headers.get("content-length", "")
@@ -82,7 +133,7 @@ if _ALLOWED_CORS_ORIGINS:
         CORSMiddleware,
         allow_origins=_ALLOWED_CORS_ORIGINS,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-User-ID"],
+        allow_headers=["Authorization", "Content-Type", "X-User-ID"],
         max_age=600,
     )
 
@@ -187,50 +238,49 @@ def _resolve_ip_strings(hostname: str) -> list[str]:
     return ips
 
 
-def is_safe_api_url(url: str) -> bool:
-    """校验 API Base URL，防止内网 SSRF 攻击。
-
-    - 只允许 http/https；
-    - 拒绝携带用户名/密码、空白字符、反斜杠等容易被绕过的写法；
-    - 域名解析后校验 **全部** 结果，只接受公网地址；
-    - IPv4 / IPv6、十进制 / 八进制等 IP 写法经 socket + ipaddress 归一化后判断。
-    """
+def resolve_safe_api_url_ips(url: str) -> list[str]:
+    """校验 API 地址并返回请求时必须固定使用的公网 IP。"""
     try:
         if not isinstance(url, str) or not url or len(url) > MAX_API_BASE_LEN:
-            return False
+            return []
         if any(ord(ch) < 0x20 or ch.isspace() or ch in "\\<>\"{}|^`" for ch in url):
-            return False
+            return []
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https"):
-            return False
+            return []
         if parsed.username is not None or parsed.password is not None:
-            return False
-        # 访问 port 属性可同时校验非法端口
+            return []
         _ = parsed.port
         hostname = parsed.hostname
         if not hostname or _is_blocked_hostname(hostname):
-            return False
+            return []
 
-        # 字面量 IP 直接判断（含 IPv6 / 十进制写法归一化后的结果）
         try:
             literal = ipaddress.ip_address(hostname.strip("[]"))
         except ValueError:
             literal = None
         if literal is not None:
-            return _ip_is_public(literal)
+            return [str(literal)] if _ip_is_public(literal) else []
 
         resolved = _resolve_ip_strings(hostname)
         if not resolved:
-            return False
+            return []
+        ips = []
         for ip in resolved:
             try:
                 if not _ip_is_public(ipaddress.ip_address(ip)):
-                    return False
+                    return []
             except ValueError:
-                return False
-        return True
+                return []
+            if ip not in ips:
+                ips.append(ip)
+        return ips
     except Exception:
-        return False
+        return []
+
+def is_safe_api_url(url: str) -> bool:
+    """校验 API Base URL，拒绝任何解析到非公网地址的目标。"""
+    return bool(resolve_safe_api_url_ips(url))
 
 
 # ================= 媒体与系统状态 =================
@@ -257,9 +307,10 @@ async def api_system():
 
 # ================= 用户设置接口 =================
 @app.get("/api/settings")
-async def get_settings(x_user_id: str = Header(default="anonymous")):
+async def get_settings(request: Request, x_user_id: str = Header(default="anonymous")):
     defaults = {"user_prompt": DEFAULT_USER_PROMPT, "parallel": 3, "max_tokens": 1024, "strength": 100}
-    return {**defaults, **db.get_user_settings(normalize_user_id(x_user_id))}
+    user_id = request.state.user_id or normalize_user_id(x_user_id)
+    return {**defaults, **db.get_user_settings(user_id)}
 
 class SettingsUpdate(BaseModel):
     user_prompt: str | None = Field(default=None, max_length=MAX_PROMPT_LEN)
@@ -268,8 +319,10 @@ class SettingsUpdate(BaseModel):
     strength: int | None = Field(default=None, ge=0, le=100)
 
 @app.put("/api/settings")
-async def update_settings(data: SettingsUpdate, x_user_id: str = Header(default="anonymous")):
-    user_id = normalize_user_id(x_user_id)
+async def update_settings(
+    data: SettingsUpdate, request: Request, x_user_id: str = Header(default="anonymous")
+):
+    user_id = request.state.user_id or normalize_user_id(x_user_id)
     s = db.get_user_settings(user_id)
     s.update(data.model_dump(exclude_unset=True))
     db.save_user_settings(user_id, s)
@@ -342,14 +395,16 @@ class TaskStart(BaseModel):
     model: str = Field(..., max_length=MAX_MODEL_LEN)
 
 
-def _validate_llm_config(api_base: str, api_key: str, model: str) -> None:
+def _validate_llm_config(api_base: str, api_key: str, model: str) -> list[str]:
     """统一校验前端传入的 LLM 连接参数。"""
-    if not is_safe_api_url(api_base):
+    api_ips = resolve_safe_api_url_ips(api_base)
+    if not api_ips:
         raise HTTPException(400, "非法的 API 代理地址，禁止访问内网")
     if any(ch in api_key for ch in "\r\n\x00"):
         raise HTTPException(400, "API Key 含有非法字符")
     if not model.strip():
         raise HTTPException(400, "Model 不能为空")
+    return api_ips
 
 
 @app.post("/api/tasks")
@@ -357,7 +412,7 @@ async def start_task(data: TaskStart):
     if not data.target_ids:
         raise HTTPException(400, "Empty files")
 
-    _validate_llm_config(data.api_base, data.api_key, data.model)
+    api_ips = _validate_llm_config(data.api_base, data.api_key, data.model)
 
     # 强制限制单次并发与 token 上限，防本地 CPU / 费用爆炸
     data.parallel = min(max(data.parallel, 1), MAX_PARALLEL)
@@ -365,7 +420,9 @@ async def start_task(data: TaskStart):
     data.strength = min(max(data.strength, 0), 100)
 
     try:
-        task = services.create_task(data.model_dump())
+        config = data.model_dump()
+        config["api_ips"] = api_ips
+        task = services.create_task(config)
         services.run_task_async(task)
         return {"task_id": task.id}
     except HTTPException as e:
@@ -405,18 +462,22 @@ class ReviewStart(BaseModel):
     model: str = Field(..., max_length=MAX_MODEL_LEN)
 
 @app.post("/api/reviews")
-async def start_review(data: ReviewStart, x_user_id: str = Header(default="anonymous")):
-    _validate_llm_config(data.api_base, data.api_key, data.model)
+async def start_review(
+    data: ReviewStart, request: Request, x_user_id: str = Header(default="anonymous")
+):
+    api_ips = _validate_llm_config(data.api_base, data.api_key, data.model)
 
     info = services.get_upload(data.file_id)
     if not info: raise HTTPException(404, "Not found")
     return services.start_review(
-        info["path"], data.description, data.model_dump(), normalize_user_id(x_user_id)
+        info["path"], data.description, {**data.model_dump(), "api_ips": api_ips},
+        request.state.user_id or normalize_user_id(x_user_id)
     )
 
 @app.get("/api/reviews/history")
-async def get_history(x_user_id: str = Header(default="anonymous")):
-    return {"items": db.get_review_history(normalize_user_id(x_user_id))}
+async def get_history(request: Request, x_user_id: str = Header(default="anonymous")):
+    user_id = request.state.user_id or normalize_user_id(x_user_id)
+    return {"items": db.get_review_history(user_id)}
 
 @app.get("/api/reviews/{tid}")
 async def get_review(tid: str):
@@ -425,8 +486,9 @@ async def get_review(tid: str):
     return info
 
 @app.delete("/api/reviews/history")
-async def clear_history(x_user_id: str = Header(default="anonymous")):
-    db.clear_review_history(normalize_user_id(x_user_id))
+async def clear_history(request: Request, x_user_id: str = Header(default="anonymous")):
+    user_id = request.state.user_id or normalize_user_id(x_user_id)
+    db.clear_review_history(user_id)
     return {"ok": True}
 
 @app.get("/api/prompts/default")

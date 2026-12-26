@@ -1,4 +1,5 @@
 import argparse
+import ipaddress
 import subprocess
 import sys
 import os
@@ -14,6 +15,17 @@ from web import db
 from web.services import WEB_DATA_DIR
 
 def cmd_start(args):
+    try:
+        loopback_only = ipaddress.ip_address(args.host).is_loopback
+    except ValueError:
+        loopback_only = False
+    auth_token = os.environ.get("PHOTOMAGIC_WEB_AUTH_TOKEN", "")
+    if not loopback_only and len(auth_token) < 32:
+        raise SystemExit(
+            "远程监听需要至少 32 个字符的 PHOTOMAGIC_WEB_AUTH_TOKEN，"
+            "并且客户端必须通过 HTTPS 连接。"
+        )
+
     print(f"🚀 启动 PhotoMagic Web 服务 (host={args.host}, port={args.port})...")
     os.environ["PHOTOMAGIC_WEB_HOST"] = args.host
     os.environ["PHOTOMAGIC_WEB_PORT"] = str(args.port)
@@ -55,8 +67,8 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     p_start = subparsers.add_parser("start", help="启动 Web 服务")
-    # 默认只监听本机，避免把无鉴权服务直接暴露到局域网/公网
-    p_start.add_argument("--host", default="127.0.0.1", help="监听地址（默认仅本机；如需局域网访问请显式传 0.0.0.0）")
+    # 默认只监听本机；远程监听必须配置强密钥并通过 HTTPS 访问。
+    p_start.add_argument("--host", default="127.0.0.1", help="监听地址（远程监听需要配置 PHOTOMAGIC_WEB_AUTH_TOKEN）")
     p_start.add_argument("--port", type=int, default=8000, help="监听端口")
     p_start.set_defaults(func=cmd_start)
 
