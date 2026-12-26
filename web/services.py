@@ -219,7 +219,7 @@ def _do_run(task: Task):
     client = LLMClient(
         api_base=cfg["api_base"], api_key=cfg["api_key"],
         model=cfg["model"], thinking=cfg.get("thinking", False),
-        allow_redirects=False,
+        allow_redirects=False, pinned_ips=cfg.get("api_ips"),
     )
     sys_prompt = cfg.get("system_prompt") or build_system_prompt()
     usr_prompt = cfg.get("user_prompt") or DEFAULT_USER_PROMPT
@@ -301,7 +301,11 @@ def get_review_task(tid: str):
 def _run_review(info, path, desc, api_cfg, user_id):
     try:
         info["state"] = "running"
-        client = LLMClient(api_base=api_cfg["api_base"], api_key=api_cfg["api_key"], model=api_cfg["model"], allow_redirects=False)
+        client = LLMClient(
+            api_base=api_cfg["api_base"], api_key=api_cfg["api_key"],
+            model=api_cfg["model"], allow_redirects=False,
+            pinned_ips=api_cfg.get("api_ips"),
+        )
         res = client.request_json(REVIEW_SYSTEM_PROMPT, f"请评价这张照片。\n{desc}", path, max_tokens=4096)
         info["state"] = "done"; info["result"] = res
         db.add_review_history(user_id, {

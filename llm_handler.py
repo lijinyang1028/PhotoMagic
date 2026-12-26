@@ -6,9 +6,16 @@ import base64
 import json
 import logging
 import requests
+from functools import partial
 from io import BytesIO
 from PIL import Image, ExifTags
 import rawpy
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import NewConnectionError
+from urllib3.poolmanager import PoolManager
+from urllib3.util.connection import create_connection
 
 try:
     import exifread
@@ -19,6 +26,66 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+
+
+class _PinnedConnectionMixin:
+    def __init__(self, *args, pinned_ip: str, **kwargs):
+        self._pinned_ip = pinned_ip
+        super().__init__(*args, **kwargs)
+
+    def _new_conn(self):
+        try:
+            return create_connection(
+                (self._pinned_ip, self.port),
+                timeout=self.timeout,
+                source_address=self.source_address,
+                socket_options=self.socket_options,
+            )
+        except OSError as exc:
+            raise NewConnectionError(
+                self, f"Failed to connect to pinned address {self._pinned_ip}: {exc}"
+            ) from exc
+
+
+class _PinnedHTTPConnection(_PinnedConnectionMixin, HTTPConnection):
+    pass
+
+
+class _PinnedHTTPSConnection(_PinnedConnectionMixin, HTTPSConnection):
+    pass
+
+
+class _PinnedPoolManager(PoolManager):
+    def __init__(self, *args, pinned_ip: str, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.pool_classes_by_scheme = {
+            "http": type(
+                "_PinnedHTTPConnectionPool",
+                (HTTPConnectionPool,),
+                {"ConnectionCls": partial(_PinnedHTTPConnection, pinned_ip=pinned_ip)},
+            ),
+            "https": type(
+                "_PinnedHTTPSConnectionPool",
+                (HTTPSConnectionPool,),
+                {"ConnectionCls": partial(_PinnedHTTPSConnection, pinned_ip=pinned_ip)},
+            ),
+        }
+
+
+class _PinnedHTTPAdapter(HTTPAdapter):
+    def __init__(self, pinned_ip: str):
+        self.pinned_ip = pinned_ip
+        super().__init__()
+
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        self.poolmanager = _PinnedPoolManager(
+            num_pools=connections,
+            maxsize=maxsize,
+            block=block,
+            pinned_ip=self.pinned_ip,
+            **pool_kwargs,
+        )
+
 
 if not _EXIFREAD_AVAILABLE:
     logger.warning(
@@ -353,10 +420,12 @@ class LLMClient:
     """兼容 OpenAI 的 LLM 客户端"""
 
     def __init__(self, api_base: str, api_key: str, model: str,
-                 thinking=None, reasoning_cb=None, allow_redirects=True):
+                 thinking=None, reasoning_cb=None, allow_redirects=True,
+                 pinned_ips=None):
         self.api_base = api_base.rstrip("/")
         self.api_key = api_key
         self.model = model
+        self.pinned_ips = tuple(pinned_ips or ())
         # None = 不干预（接口默认）；True/False = 显式开启 / 关闭原生思考
         self.thinking = thinking
         # Web 端传入 False：禁止跟随 HTTP 重定向，防止用公网地址跳转到内网
@@ -477,13 +546,25 @@ class LLMClient:
 
         # 用 stream=True 以便逐块读取，并在用户点停止时尽快中断。
         # timeout=(connect, read)：连接 10s，块间读取 60s。
+        session = None
         try:
-            resp = requests.post(
+            if self.pinned_ips:
+                session = requests.Session()
+                session.trust_env = False
+                adapter = _PinnedHTTPAdapter(self.pinned_ips[0])
+                session.mount("http://", adapter)
+                session.mount("https://", adapter)
+                post = session.post
+            else:
+                post = requests.post
+            resp = post(
                 url, headers=headers, json=payload,
                 timeout=(10, 60), stream=True,
                 allow_redirects=self.allow_redirects,
             )
         except Exception as e:
+            if session is not None:
+                session.close()
             logger.error("LLM 请求发送失败 %s: %s", url, e)
             raise
 
@@ -499,6 +580,8 @@ class LLMClient:
             body = b"".join(chunks)
         finally:
             resp.close()
+            if session is not None:
+                session.close()
 
         logger.info("LLM 响应：status=%s，body %d 字节，共 %d 块",
                     resp.status_code, len(body), len(chunks))
